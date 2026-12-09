@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+ENV/
+env/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+htmlcov/
+.coverage
+
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# AWS SAM
+.aws-sam/
+samconfig.toml
+
+# Local outputs & IDE
+evals/results/latest_eval.json
+.DS_Store
+.vscode/
+.idea/

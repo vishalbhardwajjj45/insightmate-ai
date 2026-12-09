@@ -1,0 +1,101 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  InsightMate AI — Event-Driven RAG & SQL/JPA Query Validation Pipeline
+  (API Gateway + FastAPI/Mangum Lambda + SQS Worker Lambda + pgvector)
+
+Globals:
+  Function:
+    Runtime: python3.11
+    Timeout: 30
+    MemorySize: 1024
+    Environment:
+      Variables:
+        APP_ENV: prod
+        MOCK_LLM_MODE: !Ref MockLlmMode
+        LLM_PROVIDER: !Ref LlmProvider
+        EMBEDDING_PROVIDER: !Ref EmbeddingProvider
+        DATABASE_URL: !Ref DatabaseUrl
+        BEDROCK_MODEL_ID: anthropic.claude-3-5-sonnet-20241022-v2:0
+        EMBEDDING_DIM: "384"
+
+Parameters:
+  MockLlmMode:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+  LlmProvider:
+    Type: String
+    Default: "bedrock"
+    AllowedValues: ["mock", "openai", "bedrock"]
+  EmbeddingProvider:
+    Type: String
+    Default: "local"
+    AllowedValues: ["local", "openai", "bedrock"]
+  DatabaseUrl:
+    Type: String
+    NoEcho: true
+    Default: "postgresql+psycopg://insightmate:insightmate@localhost:5432/insightmate"
+
+Resources:
+  QueryValidationDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: insightmate-query-dlq
+      MessageRetentionPeriod: 1209600
+
+  QueryValidationQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: insightmate-query-queue
+      VisibilityTimeout: 180
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt QueryValidationDLQ.Arn
+        maxReceiveCount: 3
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: app.main.handler
+      Description: FastAPI HTTP API wrapped with Mangum for API Gateway HTTP API
+      Events:
+        HttpProxy:
+          Type: HttpApi
+          Properties:
+            Path: /{proxy+}
+            Method: ANY
+        Root:
+          Type: HttpApi
+          Properties:
+            Path: /
+            Method: ANY
+
+  SqsWorkerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: app.main.sqs_handler
+      Description: Event-driven SQS consumer validating SQL/JPA batches with partial failure support
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+              Resource: "*"
+      Events:
+        QueryQueueTrigger:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt QueryValidationQueue.Arn
+            BatchSize: 10
+            FunctionResponseTypes:
+              - ReportBatchItemFailures
+
+Outputs:
+  ApiEndpoint:
+    Description: API Gateway HTTP endpoint URL
+    Value: !Sub "https://${ServerlessHttpApi}.execute-api.${AWS::Region}.amazonaws.com/"
+  QueueUrl:
+    Description: SQS Queue URL for asynchronous query validation
+    Value: !Ref QueryValidationQueue

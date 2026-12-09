@@ -1,0 +1,227 @@
+[
+  {
+    "id": "case-01",
+    "query_type": "JPA",
+    "description": "Eager OneToMany collection on OrderEntity causes N+1 and over-fetching",
+    "query": "@Entity\npublic class OrderEntity {\n  @OneToMany(mappedBy = \"order\", fetch = FetchType.EAGER)\n  private List<PaymentEntity> payments;\n}",
+    "context_hint": "OrderEntity mapping review",
+    "expected_categories": ["N_PLUS_ONE"],
+    "expected_valid_for_prod": false
+  },
+  {
+    "id": "case-02",
+    "query_type": "JPA",
+    "description": "Repository findAll() followed by lazy getter in stream triggers N+1",
+    "query": "List<OrderEntity> orders = orderRepository.findAll();\nreturn orders.stream().map(o -> o.getPayments().size()).toList();",
+    "context_hint": "OrderService.listOrderPaymentCounts",
+    "expected_categories": ["N_PLUS_ONE"],
+    "expected_valid_for_prod": false
+  },
+  {
+    "id": "case-03",
+    "query_type": "JPQL",
+    "description": "JPQL selects OrderEntity without JOIN FETCH before iterating lazy payments",
+    "query": "SELECT o FROM OrderEntity o WHERE o.customer.customerId = :customerId\n// caller loops: for (OrderEntity o : orders) { o.getPayments().size(); }",
+    "context_hint": "OrderRepository.findCustomerOrders",
+    "expected_categories": ["N_PLUS_ONE"],
+    "expected_valid_for_prod": false
+  },
+  {
+    "id": "case-04",
+    "query_type": "JPA",
+    "description": "findAll().stream().filter() scans entire table into JVM memory",
+    "query": "return paymentRepository.findAll().stream().filter(p -> \"FAILED\".equals(p.getStatus())).toList();",
+    "context_hint": "PaymentService.findFailedPayments",
+    "expected_categories": ["FULL_TABLE_SCAN"],
+    "expected_valid_for_prod": false
+  },
+  {
+    "id": "case-05",
+    "query_type": "JPA",
+    "description": "JOIN FETCH combined with Pageable causes HHH90003004 in-memory pagination",
+    "query": "@Query(\"SELECT o FROM OrderEntity o JOIN FETCH o.payments WHERE o.status = :status\")\nPage<OrderEntity> findOrdersWithPayments(@Param(\"status\") String status, Pageable pageable);",
+    "context_hint": "OrderRepository paginated entity graph",
+    "expected_categories": ["PAGINATION_BOTTLENECK"],
+    "expected_valid_for_prod": false
+  },
+  {
+    "id": "case-06",
+    "query_type": "SQL",
+    "description": "SELECT * on orders prevents index-only scan",
+    "query": "SELECT * FROM orders WHERE customer_id = 'a1b2c3d4-0000-0000-0000-000000000001' AND status = 'COMPLETED' ORDER BY created_at DESC LIMIT 20;",
+    "context_hint": "Customer order history endpoint",
+    "expected_categories": ["FULL_TABLE_SCAN"],
+    "expected_valid_for_prod": false
+  },
+  {
+    "id": "case-07",
+    "query_type": "SQL",
+    "description": "Leading-wildcard LIKE on customer email defeats unique B-tree index",
+    "query": "SELECT customer_id, email FROM customers WHERE email LIKE '%@enterprise.io';",
+    "context_hint": "Admin customer domain search",
+    "expected_categories": ["FULL_TABLE_SCAN"],
+    "expected_valid_for_prod": false
+  },
+  {
+    "id": "case-08",
+    "query_type": "SQL",
+    "description": "Non-sargable DATE(created_at) disables composite index seek",
+    "query": "SELECT payment_id, amount_minor FROM payments WHERE status = 'SETTLED' AND DATE(created_at) = '2026-11-01';",
+    "context_hint": "Daily settlement report",
+    "expected_categories": ["FULL_TABLE_SCAN"],
+    "expected_valid_for_prod": false
+  },
+  {
+    "id": "case-09",
+    "query_type": "SQL",
+    "description": "Non-sargable LOWER(email) on customers table",
+    "query": "SELECT customer_id, tier FROM customers WHERE LOWER(email) = 'alice@example.com';",
+    "context_hint": "Customer lookup by email",
+    "expected_categories": ["FULL_TABLE_SCAN"],
+    "expected_valid_for_prod": false
+  },
+  {
+    "id": "case-10",
+    "query_type": "SQL",
+    "description": "Filter on unindexed payments.provider_ref column",
+    "query": "SELECT payment_id, order_id, status FROM payments WHERE provider_ref = 'stripe_pi_998877';",
+    "context_hint": "Webhook reconciliation lookup",
+    "expected_categories": ["MISSING_COMPOSITE_INDEX"],
+    "expected_valid_for_prod": false
+  },
+  {
+    "id": "case-11",
+    "query_type": "SQL",
+    "description": "Filter on orders(status, currency) lacks supporting composite index",
+    "query": "SELECT order_id, total_amount_minor FROM orders WHERE status = 'PENDING' AND currency = 'USD' ORDER BY created_at DESC LIMIT 50;",
+    "context_hint": "Pending USD orders dashboard",
+    "expected_categories": ["MISSING_COMPOSITE_INDEX"],
+    "expected_valid_for_prod": false
+  },
+  {
+    "id": "case-12",
+    "query_type": "SQL",
+    "description": "Filter on customers.tier alone violates (region, tier) leftmost index prefix",
+    "query": "SELECT customer_id, email FROM customers WHERE tier = 'VIP';",
+    "context_hint": "VIP segmentation batch",
+    "expected_categories": ["MISSING_COMPOSITE_INDEX"],
+    "expected_valid_for_prod": false
+  },
+  {
+    "id": "case-13",
+    "query_type": "SQL",
+    "description": "Filter on audit_events.actor lacks index",
+    "query": "SELECT event_id, entity_id FROM audit_events WHERE actor = 'ops-bot' ORDER BY created_at DESC LIMIT 25;",
+    "context_hint": "Security audit trail",
+    "expected_categories": ["MISSING_COMPOSITE_INDEX"],
+    "expected_valid_for_prod": false
+  },
+  {
+    "id": "case-14",
+    "query_type": "SQL",
+    "description": "Explicit CROSS JOIN causes Cartesian product between orders and payments",
+    "query": "SELECT o.order_id, p.payment_id FROM orders o CROSS JOIN payments p WHERE o.customer_id = 'a1b2c3d4-0000-0000-0000-000000000001';",
+    "context_hint": "Broken order-payment join",
+    "expected_categories": ["UNSAFE_JOIN"],
+    "expected_valid_for_prod": false
+  },
+  {
+    "id": "case-15",
+    "query_type": "SQL",
+    "description": "Comma-separated FROM tables without join predicate",
+    "query": "SELECT o.order_id, p.status FROM orders o, payments p WHERE o.customer_id = 'a1b2c3d4-0000-0000-0000-000000000001';",
+    "context_hint": "Legacy reporting query",
+    "expected_categories": ["UNSAFE_JOIN"],
+    "expected_valid_for_prod": false
+  },
+  {
+    "id": "case-16",
+    "query_type": "SQL",
+    "description": "Tautological JOIN ON 1=1 creates Cartesian explosion",
+    "query": "SELECT o.order_id, m.merchant_code FROM orders o INNER JOIN merchants m ON 1 = 1 WHERE m.merchant_code = 'MERCH_01';",
+    "context_hint": "Merchant order export",
+    "expected_categories": ["UNSAFE_JOIN"],
+    "expected_valid_for_prod": false
+  },
+  {
+    "id": "case-17",
+    "query_type": "SQL",
+    "description": "CAST in JOIN predicate prevents index nested-loop join",
+    "query": "SELECT a.event_id, o.status FROM audit_events a INNER JOIN orders o ON CAST(a.entity_id AS UUID) = o.order_id WHERE a.entity_type = 'ORDER';",
+    "context_hint": "Audit to order join",
+    "expected_categories": ["UNSAFE_JOIN"],
+    "expected_valid_for_prod": false
+  },
+  {
+    "id": "case-18",
+    "query_type": "SQL",
+    "description": "Deep OFFSET pagination on orders table",
+    "query": "SELECT order_id, status, total_amount_minor FROM orders WHERE merchant_id = 'b2c3d4e5-0000-0000-0000-000000000002' ORDER BY created_at DESC LIMIT 50 OFFSET 25000;",
+    "context_hint": "Merchant portal page 500",
+    "expected_categories": ["PAGINATION_BOTTLENECK"],
+    "expected_valid_for_prod": false
+  },
+  {
+    "id": "case-19",
+    "query_type": "SQL",
+    "description": "NOT IN subquery risks empty result on NULL and suboptimal plan",
+    "query": "SELECT o.order_id, o.total_amount_minor FROM orders o WHERE o.customer_id = 'a1b2c3d4-0000-0000-0000-000000000001' AND o.order_id NOT IN (SELECT p.order_id FROM payments p);",
+    "context_hint": "Find unpaid orders",
+    "expected_categories": ["SQL_ANTI_PATTERN"],
+    "expected_valid_for_prod": false
+  },
+  {
+    "id": "case-20",
+    "query_type": "SQL",
+    "description": "Broad SELECT FOR UPDATE without SKIP LOCKED on pending payments",
+    "query": "SELECT payment_id, amount_minor FROM payments WHERE status = 'PENDING' ORDER BY created_at ASC LIMIT 10 FOR UPDATE;",
+    "context_hint": "Worker queue claim query",
+    "expected_categories": ["SQL_ANTI_PATTERN"],
+    "expected_valid_for_prod": false
+  },
+  {
+    "id": "case-21",
+    "query_type": "SQL",
+    "description": "Correlated scalar subquery inside SELECT list",
+    "query": "SELECT o.order_id, (SELECT COUNT(*) FROM payments p WHERE p.order_id = o.order_id) AS payment_attempts FROM orders o WHERE o.merchant_id = 'b2c3d4e5-0000-0000-0000-000000000002';",
+    "context_hint": "Merchant reconciliation summary",
+    "expected_categories": ["SQL_ANTI_PATTERN"],
+    "expected_valid_for_prod": false
+  },
+  {
+    "id": "case-22",
+    "query_type": "SQL",
+    "description": "Clean indexed customer order history query using keyset pagination",
+    "query": "SELECT order_id, status, total_amount_minor, created_at FROM orders WHERE customer_id = 'a1b2c3d4-0000-0000-0000-000000000001' AND status = 'COMPLETED' AND created_at < '2026-11-01T00:00:00Z' ORDER BY created_at DESC LIMIT 25;",
+    "context_hint": "Clean keyset paginated order history",
+    "expected_categories": [],
+    "expected_valid_for_prod": true
+  },
+  {
+    "id": "case-23",
+    "query_type": "SQL",
+    "description": "Clean indexed ledger statement query",
+    "query": "SELECT entry_id, transaction_id, direction, amount_minor, created_at FROM ledger_entries WHERE account_id = 'c3d4e5f6-0000-0000-0000-000000000003' ORDER BY created_at DESC LIMIT 50;",
+    "context_hint": "Clean account ledger statement",
+    "expected_categories": [],
+    "expected_valid_for_prod": true
+  },
+  {
+    "id": "case-24",
+    "query_type": "JPQL",
+    "description": "Clean JPQL query using JOIN FETCH without Pageable",
+    "query": "SELECT DISTINCT o FROM OrderEntity o JOIN FETCH o.payments p WHERE o.orderId = :orderId",
+    "context_hint": "Single order detail with payments",
+    "expected_categories": [],
+    "expected_valid_for_prod": true
+  },
+  {
+    "id": "case-25",
+    "query_type": "SQL",
+    "description": "Clean indexed payment idempotency lookup",
+    "query": "SELECT payment_id, order_id, status, amount_minor FROM payments WHERE idempotency_key = 'idem-key-99123';",
+    "context_hint": "Idempotent retry lookup",
+    "expected_categories": [],
+    "expected_valid_for_prod": true
+  }
+]
